@@ -572,7 +572,7 @@ function renderApplyPayment(editId) {
             <div id="payInvoiceList" style="margin-bottom:15px;"></div>
             <div class="form-row">
                 <div class="form-group"><label>Payment Date *</label><input type="date" id="payDate" value="${pay ? pay.date : todayStr()}"></div>
-                <div class="form-group"><label>Amount *</label><input type="number" id="payAmount" step="0.01" min="0" value="${pay ? pay.amount : ''}"></div>
+                <div class="form-group"><label>Amount *</label><input type="number" id="payAmount" step="0.01" min="0" value="${pay ? pay.amount : ''}" oninput="updatePaySummary()"></div>
             </div>
             <div class="form-row">
                 <div class="form-group"><label>Payment Method</label>
@@ -635,16 +635,45 @@ function renderInvoiceChecklist() {
             <a href="#" onclick="toggleAllPayInvoices(true);return false;">Select all</a> |
             <a href="#" onclick="toggleAllPayInvoices(false);return false;">Select none</a>
         </div>
-        <table><tr><th></th><th>Invoice #</th><th>Date</th><th>Servee</th><th>Reference</th><th>Balance</th></tr>
+        <table><tr><th></th><th>Invoice #</th><th>Date</th><th>Servee</th><th>Reference</th><th>Balance</th><th>This payment</th></tr>
         ${open.map(i => {
             const full = DATA.invoices.find(x => x.id === i.id) || {};
-            return `<tr><td><input type="checkbox" class="pay-inv-check" value="${i.id}" checked></td><td>${i.invoiceNumber}</td><td>${formatDate(i.date)}</td><td>${i.serveeName}</td><td>${full.reference || ''}</td><td>${formatCurrency(i.balance)}</td></tr>`;
+            return `<tr><td><input type="checkbox" class="pay-inv-check" value="${i.id}" onchange="updatePaySummary()"></td><td>${i.invoiceNumber}</td><td>${formatDate(i.date)}</td><td>${i.serveeName}</td><td>${full.reference || ''}</td><td>${formatCurrency(i.balance)}</td><td id="pay-applied-${i.id}"></td></tr>`;
         }).join('')}
-        </table>`;
+        </table>
+        <div id="paySummary" style="margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;font-size:0.9rem;"></div>`;
+    updatePaySummary();
 }
 
 function toggleAllPayInvoices(checked) {
     document.querySelectorAll('.pay-inv-check').forEach(cb => cb.checked = checked);
+    updatePaySummary();
+}
+
+// Live tally: how much of the lump sum is used by the checked invoices and how much is left
+function updatePaySummary() {
+    const summary = document.getElementById('paySummary');
+    if (!summary) return;
+    const clientId = document.getElementById('payClient').value;
+    const amountVal = parseFloat(document.getElementById('payAmount').value);
+    const total = isNaN(amountVal) ? 0 : Math.round(amountVal * 100);
+    const selectedIds = Array.from(document.querySelectorAll('.pay-inv-check:checked')).map(cb => cb.value);
+    const { allocations, unappliedCents } = allocatePayment(clientId, total / 100, selectedIds);
+    const byId = {};
+    allocations.forEach(a => byId[a.invoice.id] = a);
+    getOpenInvoices(clientId).forEach(i => {
+        const cell = document.getElementById('pay-applied-' + i.id);
+        if (!cell) return;
+        const a = byId[i.id];
+        if (!selectedIds.includes(i.id)) cell.innerHTML = '';
+        else if (!a || a.cents === 0) cell.innerHTML = '<span style="color:#ef4444;">Not covered</span>';
+        else cell.innerHTML = `${formatCurrency(a.cents / 100)} applied` + (a.leftOnInvoice > 0 ? ` <span style="color:#ef4444;">(${formatCurrency(a.leftOnInvoice / 100)} still due)</span>` : ' <span style="color:#10b981;">(paid)</span>');
+    });
+    const appliedCents = allocations.reduce((s, a) => s + a.cents, 0);
+    const selectedDue = getOpenInvoices(clientId).filter(i => selectedIds.includes(i.id)).reduce((s, i) => s + Math.round(i.balance * 100), 0);
+    summary.innerHTML = `Payment: <b>${formatCurrency(total / 100)}</b> &nbsp;|&nbsp; Selected invoices due: <b>${formatCurrency(selectedDue / 100)}</b> &nbsp;|&nbsp; Applied: <b>${formatCurrency(appliedCents / 100)}</b> &nbsp;|&nbsp; ` +
+        `Left to apply: <b style="color:${unappliedCents > 0 ? '#f59e0b' : '#10b981'}">${formatCurrency(unappliedCents / 100)}</b>` +
+        (unappliedCents > 0 && selectedIds.length ? ' <span style="color:#f59e0b;">(extra would be saved as a general payment)</span>' : '');
 }
 
 const AUTO_APPLY = '__auto__';
