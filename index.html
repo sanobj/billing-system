@@ -350,13 +350,51 @@ async function deleteClient(id) {
 }
 
 // ===== INVOICES =====
+let invoiceSort = { key: null, dir: 'asc' };
+
+function sortInvoices(key) {
+    if (invoiceSort.key === key) {
+        invoiceSort.dir = invoiceSort.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        invoiceSort = { key, dir: 'asc' };
+    }
+    renderInvoices();
+}
+
+function getInvoiceSortValue(i, key) {
+    switch (key) {
+        case 'invoiceNumber': return i.invoiceNumber || '';
+        case 'date': return i.date || '';
+        case 'client': { const c = DATA.clients.find(c => c.id === i.clientId); return c ? c.name : ''; }
+        case 'serveeName': return i.serveeName || '';
+        case 'reference': return i.reference || '';
+        case 'amount': return parseFloat(i.amount || 0);
+        case 'balance': return getInvoiceBalance(i.id);
+        default: return '';
+    }
+}
+
 function renderInvoices() {
+    const rows = DATA.invoices.slice().reverse();
+    if (invoiceSort.key) {
+        const dir = invoiceSort.dir === 'asc' ? 1 : -1;
+        rows.sort((a, b) => {
+            const va = getInvoiceSortValue(a, invoiceSort.key);
+            const vb = getInvoiceSortValue(b, invoiceSort.key);
+            if (typeof va === 'number') return (va - vb) * dir;
+            return String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+        });
+    }
+    const th = (key, label) => {
+        const arrow = invoiceSort.key === key ? (invoiceSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
+        return `<th style="cursor:pointer;user-select:none;" onclick="sortInvoices('${key}')">${label}${arrow}</th>`;
+    };
     document.getElementById('main-content').innerHTML = `
         <h1 class="page-title">Invoices</h1>
         <div class="card">
             <div class="actions no-print" style="margin-bottom:15px;"><button class="btn btn-primary" onclick="showPage('create-invoice')">📝 Create Invoice</button></div>
-            <table><tr><th>Invoice #</th><th>Date</th><th>Client</th><th>Servee</th><th>Reference</th><th>Amount</th><th>Balance</th><th class="no-print">Actions</th></tr>
-            ${DATA.invoices.slice().reverse().map(i => {
+            <table><tr>${th('invoiceNumber','Invoice #')}${th('date','Date')}${th('client','Client')}${th('serveeName','Servee')}${th('reference','Reference')}${th('amount','Amount')}${th('balance','Balance')}<th class="no-print">Actions</th></tr>
+            ${rows.map(i => {
                 const client = DATA.clients.find(c => c.id === i.clientId);
                 const bal = getInvoiceBalance(i.id);
                 return `<tr><td>${i.invoiceNumber}</td><td>${formatDate(i.date)}</td><td>${client ? client.name : ''}</td><td>${i.serveeName}</td><td>${i.reference || ''}</td><td>${formatCurrency(i.amount)}</td>
@@ -425,6 +463,14 @@ async function saveInvoice(editId) {
         await api('update', 'Invoices', data);
         await loadAllData();
     } else {
+        // Refresh so duplicates created by other users are caught too
+        await loadAllData();
+        const refInput = document.getElementById('invRef').value.trim();
+        if (refInput && DATA.invoices.some(i => (i.reference || '').trim().toLowerCase() === refInput.toLowerCase())) {
+            alert('An invoice with reference number "' + refInput + '" already exists. Please use a different reference number.');
+            return;
+        }
+        showLoading(true);
         const invoiceNumber = getNextInvoiceNumber();
         const data = {
             id: genId(), invoiceNumber, clientId, date, serveeName,
