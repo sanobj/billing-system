@@ -566,9 +566,10 @@ function renderApplyPayment(editId) {
             </div>
             <div class="form-row">
                 <div class="form-group"><label>Invoice (optional)</label>
-                    <select id="payInvoice"><option value="">-- General Payment --</option></select>
+                    <select id="payInvoice" onchange="renderInvoiceChecklist()"><option value="">-- General Payment --</option></select>
                 </div>
             </div>
+            <div id="payInvoiceList" style="margin-bottom:15px;"></div>
             <div class="form-row">
                 <div class="form-group"><label>Payment Date *</label><input type="date" id="payDate" value="${pay ? pay.date : todayStr()}"></div>
                 <div class="form-group"><label>Amount *</label><input type="number" id="payAmount" step="0.01" min="0" value="${pay ? pay.amount : ''}"></div>
@@ -612,12 +613,38 @@ function loadClientInvoices() {
     sel.innerHTML = '<option value="">-- General Payment --</option>';
     const open = getOpenInvoices(clientId);
     if (!payEditing && open.length) {
-        sel.innerHTML += `<option value="${AUTO_APPLY}">Auto-apply to all open invoices, oldest first (${open.length} open, ${formatCurrency(open.reduce((s, i) => s + i.balance, 0))} due)</option>`;
+        sel.innerHTML += `<option value="${AUTO_APPLY}">Multiple invoices - choose which ones below (${open.length} open)</option>`;
     }
     open.forEach(i => {
         sel.innerHTML += `<option value="${i.id}">${i.invoiceNumber} - ${i.serveeName} (Bal: ${formatCurrency(i.balance)})</option>`;
     });
     if (!payEditing && open.length) sel.value = AUTO_APPLY;
+    renderInvoiceChecklist();
+}
+
+// Checklist of open invoices, shown only when "Multiple invoices" is chosen
+function renderInvoiceChecklist() {
+    const box = document.getElementById('payInvoiceList');
+    if (!box) return;
+    const clientId = document.getElementById('payClient').value;
+    if (payEditing || document.getElementById('payInvoice').value !== AUTO_APPLY) { box.innerHTML = ''; return; }
+    const open = getOpenInvoices(clientId);
+    box.innerHTML = `
+        <label style="font-weight:600;">Apply to these invoices (oldest first):</label>
+        <div style="margin:6px 0;font-size:0.8rem;">
+            <a href="#" onclick="toggleAllPayInvoices(true);return false;">Select all</a> |
+            <a href="#" onclick="toggleAllPayInvoices(false);return false;">Select none</a>
+        </div>
+        <table><tr><th></th><th>Invoice #</th><th>Date</th><th>Servee</th><th>Reference</th><th>Balance</th></tr>
+        ${open.map(i => {
+            const full = DATA.invoices.find(x => x.id === i.id) || {};
+            return `<tr><td><input type="checkbox" class="pay-inv-check" value="${i.id}" checked></td><td>${i.invoiceNumber}</td><td>${formatDate(i.date)}</td><td>${i.serveeName}</td><td>${full.reference || ''}</td><td>${formatCurrency(i.balance)}</td></tr>`;
+        }).join('')}
+        </table>`;
+}
+
+function toggleAllPayInvoices(checked) {
+    document.querySelectorAll('.pay-inv-check').forEach(cb => cb.checked = checked);
 }
 
 const AUTO_APPLY = '__auto__';
@@ -633,10 +660,10 @@ function getOpenInvoices(clientId) {
 }
 
 // Split a payment across open invoices (oldest first). Works in cents to avoid rounding errors.
-function allocatePayment(clientId, amount) {
+function allocatePayment(clientId, amount, selectedIds) {
     let remaining = Math.round(parseFloat(amount) * 100);
     const allocations = [];
-    for (const inv of getOpenInvoices(clientId)) {
+    for (const inv of getOpenInvoices(clientId).filter(i => selectedIds.includes(i.id))) {
         if (remaining <= 0) break;
         const applied = Math.min(remaining, Math.round(inv.balance * 100));
         allocations.push({ invoice: inv, cents: applied, leftOnInvoice: Math.round(inv.balance * 100) - applied });
@@ -663,12 +690,14 @@ async function savePayment(editId) {
         await api('update', 'Payments', data);
         await loadAllData();
     } else if (document.getElementById('payInvoice').value === AUTO_APPLY) {
-        const { allocations, unappliedCents } = allocatePayment(clientId, amount);
+        const selectedIds = Array.from(document.querySelectorAll('.pay-inv-check:checked')).map(cb => cb.value);
+        if (!selectedIds.length) { showLoading(false); alert('Select at least one invoice to apply the payment to.'); return; }
+        const { allocations, unappliedCents } = allocatePayment(clientId, amount, selectedIds);
         const method = document.getElementById('payMethod').value;
         const checkNotes = document.getElementById('payRef').value.trim();
         const lines = allocations.map(a => `${a.invoice.invoiceNumber}: ${formatCurrency(a.cents / 100)} ` +
             (a.leftOnInvoice > 0 ? `(${formatCurrency(a.leftOnInvoice / 100)} remaining)` : '(paid in full)'));
-        if (unappliedCents > 0) lines.push(`Unapplied credit (general payment): ${formatCurrency(unappliedCents / 100)}`);
+        if (unappliedCents > 0) lines.push(`Left over after the selected invoices (saved as a general payment): ${formatCurrency(unappliedCents / 100)}`);
         if (!confirm(`Apply ${formatCurrency(amount)} as follows?\n\n${lines.join('\n')}`)) { showLoading(false); return; }
         const rows = allocations.map(a => ({ invoiceId: a.invoice.id, cents: a.cents }));
         if (unappliedCents > 0) rows.push({ invoiceId: '', cents: unappliedCents });
