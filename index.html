@@ -350,50 +350,65 @@ async function deleteClient(id) {
 }
 
 // ===== INVOICES =====
-let invoiceSort = { key: null, dir: 'asc' };
+let invoiceFilter = { clientId: '', status: '', search: '', dateFrom: '', dateTo: '' };
 
-function sortInvoices(key) {
-    if (invoiceSort.key === key) {
-        invoiceSort.dir = invoiceSort.dir === 'asc' ? 'desc' : 'asc';
-    } else {
-        invoiceSort = { key, dir: 'asc' };
-    }
+function setInvoiceFilter(key, value) {
+    invoiceFilter[key] = value;
+    renderInvoiceTable();
+}
+
+function clearInvoiceFilters() {
+    invoiceFilter = { clientId: '', status: '', search: '', dateFrom: '', dateTo: '' };
     renderInvoices();
 }
 
-function getInvoiceSortValue(i, key) {
-    switch (key) {
-        case 'invoiceNumber': return i.invoiceNumber || '';
-        case 'date': return i.date || '';
-        case 'client': { const c = DATA.clients.find(c => c.id === i.clientId); return c ? c.name : ''; }
-        case 'serveeName': return i.serveeName || '';
-        case 'reference': return i.reference || '';
-        case 'amount': return parseFloat(i.amount || 0);
-        case 'balance': return getInvoiceBalance(i.id);
-        default: return '';
-    }
+function getFilteredInvoices() {
+    const f = invoiceFilter;
+    const q = f.search.trim().toLowerCase();
+    return DATA.invoices.slice().reverse().filter(i => {
+        if (f.clientId && i.clientId !== f.clientId) return false;
+        if (f.dateFrom && (i.date || '') < f.dateFrom) return false;
+        if (f.dateTo && (i.date || '') > f.dateTo) return false;
+        if (f.status) {
+            const bal = getInvoiceBalance(i.id);
+            if (f.status === 'unpaid' && !(bal > 0)) return false;
+            if (f.status === 'paid' && bal > 0) return false;
+        }
+        if (q && ![i.invoiceNumber, i.serveeName, i.reference].some(v => (v || '').toLowerCase().includes(q))) return false;
+        return true;
+    });
 }
 
 function renderInvoices() {
-    const rows = DATA.invoices.slice().reverse();
-    if (invoiceSort.key) {
-        const dir = invoiceSort.dir === 'asc' ? 1 : -1;
-        rows.sort((a, b) => {
-            const va = getInvoiceSortValue(a, invoiceSort.key);
-            const vb = getInvoiceSortValue(b, invoiceSort.key);
-            if (typeof va === 'number') return (va - vb) * dir;
-            return String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' }) * dir;
-        });
-    }
-    const th = (key, label) => {
-        const arrow = invoiceSort.key === key ? (invoiceSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
-        return `<th style="cursor:pointer;user-select:none;" onclick="sortInvoices('${key}')">${label}${arrow}</th>`;
-    };
+    const f = invoiceFilter;
     document.getElementById('main-content').innerHTML = `
         <h1 class="page-title">Invoices</h1>
         <div class="card">
             <div class="actions no-print" style="margin-bottom:15px;"><button class="btn btn-primary" onclick="showPage('create-invoice')">📝 Create Invoice</button></div>
-            <table><tr>${th('invoiceNumber','Invoice #')}${th('date','Date')}${th('client','Client')}${th('serveeName','Servee')}${th('reference','Reference')}${th('amount','Amount')}${th('balance','Balance')}<th class="no-print">Actions</th></tr>
+            <div class="form-row no-print" style="margin-bottom:15px;align-items:flex-end;">
+                <div class="form-group"><label>Client</label>
+                    <select onchange="setInvoiceFilter('clientId', this.value)"><option value="">All Clients</option>
+                    ${DATA.clients.map(c => `<option value="${c.id}" ${f.clientId === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>
+                <div class="form-group"><label>Status</label>
+                    <select onchange="setInvoiceFilter('status', this.value)">
+                    <option value="">All</option>
+                    <option value="unpaid" ${f.status === 'unpaid' ? 'selected' : ''}>Unpaid (balance due)</option>
+                    <option value="paid" ${f.status === 'paid' ? 'selected' : ''}>Paid</option></select></div>
+                <div class="form-group"><label>From</label><input type="date" value="${f.dateFrom}" onchange="setInvoiceFilter('dateFrom', this.value)"></div>
+                <div class="form-group"><label>To</label><input type="date" value="${f.dateTo}" onchange="setInvoiceFilter('dateTo', this.value)"></div>
+                <div class="form-group"><label>Search (invoice #, servee, reference)</label><input type="text" value="${f.search.replace(/"/g, '&quot;')}" oninput="setInvoiceFilter('search', this.value)"></div>
+                <div class="form-group"><button class="btn btn-secondary" onclick="clearInvoiceFilters()">Clear</button></div>
+            </div>
+            <div id="invoice-table"></div>
+        </div>`;
+    renderInvoiceTable();
+}
+
+function renderInvoiceTable() {
+    const rows = getFilteredInvoices();
+    document.getElementById('invoice-table').innerHTML = `
+            <div style="font-size:0.8rem;color:#64748b;">Showing ${rows.length} of ${DATA.invoices.length} invoices</div>
+            <table><tr><th>Invoice #</th><th>Date</th><th>Client</th><th>Servee</th><th>Reference</th><th>Amount</th><th>Balance</th><th class="no-print">Actions</th></tr>
             ${rows.map(i => {
                 const client = DATA.clients.find(c => c.id === i.clientId);
                 const bal = getInvoiceBalance(i.id);
@@ -403,8 +418,7 @@ function renderInvoices() {
                 <button class="btn btn-sm btn-secondary" onclick="editInvoice('${i.id}')">Edit</button>
                 <button class="btn btn-sm btn-danger" onclick="deleteInvoice('${i.id}')">Del</button></td></tr>`;
             }).join('')}
-            </table>
-        </div>`;
+            </table>`;
 }
 
 function renderCreateInvoice(editId) {
@@ -540,6 +554,7 @@ function printInvoice(id) {
 // ===== PAYMENTS =====
 function renderApplyPayment(editId) {
     const pay = editId ? DATA.payments.find(p => p.id === editId) : null;
+    payEditing = !!pay;
     document.getElementById('main-content').innerHTML = `
         <h1 class="page-title">${pay ? 'Edit' : 'Apply'} Payment</h1>
         <div class="card">
@@ -595,10 +610,39 @@ function loadClientInvoices() {
     const clientId = document.getElementById('payClient').value;
     const sel = document.getElementById('payInvoice');
     sel.innerHTML = '<option value="">-- General Payment --</option>';
-    DATA.invoices.filter(i => i.clientId === clientId).forEach(i => {
-        const bal = getInvoiceBalance(i.id);
-        if (bal > 0) sel.innerHTML += `<option value="${i.id}">${i.invoiceNumber} - ${i.serveeName} (Bal: ${formatCurrency(bal)})</option>`;
+    const open = getOpenInvoices(clientId);
+    if (!payEditing && open.length) {
+        sel.innerHTML += `<option value="${AUTO_APPLY}">Auto-apply to all open invoices, oldest first (${open.length} open, ${formatCurrency(open.reduce((s, i) => s + i.balance, 0))} due)</option>`;
+    }
+    open.forEach(i => {
+        sel.innerHTML += `<option value="${i.id}">${i.invoiceNumber} - ${i.serveeName} (Bal: ${formatCurrency(i.balance)})</option>`;
     });
+    if (!payEditing && open.length) sel.value = AUTO_APPLY;
+}
+
+const AUTO_APPLY = '__auto__';
+let payEditing = false;
+
+// Open invoices for a client with a balance due, oldest first
+function getOpenInvoices(clientId) {
+    return DATA.invoices
+        .filter(i => i.clientId === clientId)
+        .map(i => ({ id: i.id, invoiceNumber: i.invoiceNumber, serveeName: i.serveeName, date: i.date || '', balance: getInvoiceBalance(i.id) }))
+        .filter(i => Math.round(i.balance * 100) > 0)
+        .sort((a, b) => a.date.localeCompare(b.date) || String(a.invoiceNumber).localeCompare(String(b.invoiceNumber), undefined, { numeric: true }));
+}
+
+// Split a payment across open invoices (oldest first). Works in cents to avoid rounding errors.
+function allocatePayment(clientId, amount) {
+    let remaining = Math.round(parseFloat(amount) * 100);
+    const allocations = [];
+    for (const inv of getOpenInvoices(clientId)) {
+        if (remaining <= 0) break;
+        const applied = Math.min(remaining, Math.round(inv.balance * 100));
+        allocations.push({ invoice: inv, cents: applied, leftOnInvoice: Math.round(inv.balance * 100) - applied });
+        remaining -= applied;
+    }
+    return { allocations, unappliedCents: remaining };
 }
 
 async function savePayment(editId) {
@@ -617,6 +661,23 @@ async function savePayment(editId) {
             createdAt: existing.createdAt
         };
         await api('update', 'Payments', data);
+        await loadAllData();
+    } else if (document.getElementById('payInvoice').value === AUTO_APPLY) {
+        const { allocations, unappliedCents } = allocatePayment(clientId, amount);
+        const method = document.getElementById('payMethod').value;
+        const checkNotes = document.getElementById('payRef').value.trim();
+        const lines = allocations.map(a => `${a.invoice.invoiceNumber}: ${formatCurrency(a.cents / 100)} ` +
+            (a.leftOnInvoice > 0 ? `(${formatCurrency(a.leftOnInvoice / 100)} remaining)` : '(paid in full)'));
+        if (unappliedCents > 0) lines.push(`Unapplied credit (general payment): ${formatCurrency(unappliedCents / 100)}`);
+        if (!confirm(`Apply ${formatCurrency(amount)} as follows?\n\n${lines.join('\n')}`)) { showLoading(false); return; }
+        const rows = allocations.map(a => ({ invoiceId: a.invoice.id, cents: a.cents }));
+        if (unappliedCents > 0) rows.push({ invoiceId: '', cents: unappliedCents });
+        for (const r of rows) {
+            await api('add', 'Payments', {
+                id: genId(), clientId, invoiceId: r.invoiceId,
+                date, amount: (r.cents / 100).toFixed(2), method, checkNotes, createdAt: todayStr()
+            });
+        }
         await loadAllData();
     } else {
         const data = {
